@@ -24,6 +24,7 @@ import (
 	"github.com/pkg/sftp"
 
 	"cozyssh/auth"
+	"cozyssh/common"
 	"cozyssh/constants"
 	"cozyssh/models"
 	"cozyssh/session"
@@ -722,24 +723,11 @@ func handleUpload(w http.ResponseWriter, r *http.Request, destPath string, isLoc
 		}
 		fullPath := filepath.Join(destPath, safeName)
 
-		f, err := os.Create(fullPath)
-		if err != nil {
+		if err := common.AtomicWriteFileWithMode(fullPath, 0, func(w io.Writer) error {
+			_, err := io.Copy(w, pr)
+			return err
+		}); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		defer f.Close()
-
-		_, copyErr := io.Copy(f, pr)
-		closeErr := f.Close()
-
-		if copyErr != nil {
-			os.Remove(fullPath)
-			http.Error(w, copyErr.Error(), http.StatusInternalServerError)
-			return
-		}
-		if closeErr != nil {
-			os.Remove(fullPath)
-			http.Error(w, closeErr.Error(), http.StatusInternalServerError)
 			return
 		}
 	} else {

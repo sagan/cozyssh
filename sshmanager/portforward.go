@@ -30,12 +30,20 @@ type DynamicForwardRule struct {
 	BindPort    string // e.g. "1080"
 }
 
+// tunnelGroup holds all active tunnels owned by a single SetupPortForwarding call.
+type tunnelGroup struct {
+	owner   uint64
+	ready   bool
+	entries []*activeTunnelEntry
+}
+
 // tunnelRegistry tracks active tunnels globally and prevents duplicate port forwarding
 // for the same host when multiple sessions are opened.
 type tunnelRegistry struct {
-	mu sync.Mutex
-	// key = canonical SSH host address (user@host:port), value = list of active tunnels
-	tunnels map[string][]*activeTunnelEntry
+	mu     sync.Mutex
+	nextID uint64
+	// key = canonical SSH host address (user@host:port), value = active tunnel group
+	tunnels map[string]*tunnelGroup
 }
 
 type activeTunnelEntry struct {
@@ -44,28 +52,90 @@ type activeTunnelEntry struct {
 }
 
 var globalTunnelRegistry = &tunnelRegistry{
-	tunnels: make(map[string][]*activeTunnelEntry),
+	tunnels: make(map[string]*tunnelGroup),
 }
 
-// HasTunnels returns true if port forwarding is already set up for this host.
+// HasTunnels returns true if port forwarding is already set up (or being set up) for this host.
 func (r *tunnelRegistry) HasTunnels(hostKey string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entries, ok := r.tunnels[hostKey]
-	return ok && len(entries) > 0
+	_, ok := r.tunnels[hostKey]
+	return ok
 }
 
-// AddTunnel registers a new active tunnel.
-func (r *tunnelRegistry) AddTunnel(hostKey string, entry *activeTunnelEntry) {
+// Reserve atomically claims ownership of port forwarding for hostKey.
+// Returns (owner, true) if claimed, or (0, false) if tunnels already exist for hostKey.
+func (r *tunnelRegistry) Reserve(hostKey string) (uint64, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.tunnels[hostKey] = append(r.tunnels[hostKey], entry)
+	if _, exists := r.tunnels[hostKey]; exists {
+		return 0, false
+	}
+	r.nextID++
+	owner := r.nextID
+	r.tunnels[hostKey] = &tunnelGroup{owner: owner}
+	return owner, true
 }
 
-// RemoveTunnels removes and closes all tunnels for a given host key.
-func (r *tunnelRegistry) RemoveTunnels(hostKey string) {
+// AddTunnel registers a new active tunnel for the given hostKey and owner.
+// Returns false if the reservation was already removed/cancelled.
+func (r *tunnelRegistry) AddTunnel(hostKey string, owner uint64, entry *activeTunnelEntry) bool {
 	r.mu.Lock()
-	entries := r.tunnels[hostKey]
+	defer r.mu.Unlock()
+	g, ok := r.tunnels[hostKey]
+	if !ok || g.owner != owner {
+		return false
+	}
+	g.entries = append(g.entries, entry)
+	return true
+}
+
+// FinishSetup marks the tunnel group as ready if at least one tunnel was registered,
+// or deletes the empty reservation and returns false otherwise.
+func (r *tunnelRegistry) FinishSetup(hostKey string, owner uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g, ok := r.tunnels[hostKey]
+	if !ok || g.owner != owner {
+		return false
+	}
+	if len(g.entries) == 0 {
+		delete(r.tunnels, hostKey)
+		return false
+	}
+	g.ready = true
+	return true
+}
+
+// RemoveTunnelEntry removes a single tunnel entry when its listener stops.
+func (r *tunnelRegistry) RemoveTunnelEntry(hostKey string, owner uint64, entry *activeTunnelEntry) {
+	r.mu.Lock()
+	g, ok := r.tunnels[hostKey]
+	if !ok || g.owner != owner {
+		r.mu.Unlock()
+		return
+	}
+	for i, e := range g.entries {
+		if e == entry {
+			g.entries = append(g.entries[:i], g.entries[i+1:]...)
+			break
+		}
+	}
+	if g.ready && len(g.entries) == 0 {
+		delete(r.tunnels, hostKey)
+	}
+	r.mu.Unlock()
+}
+
+// RemoveTunnels removes and closes all tunnels for a given host key and owner.
+func (r *tunnelRegistry) RemoveTunnels(hostKey string, owner uint64) {
+	r.mu.Lock()
+	g, ok := r.tunnels[hostKey]
+	if !ok || g.owner != owner {
+		r.mu.Unlock()
+		return
+	}
+	entries := g.entries
 	delete(r.tunnels, hostKey)
 	r.mu.Unlock()
 
@@ -81,8 +151,8 @@ func (r *tunnelRegistry) GetAllTunnels() []*models.ActiveTunnel {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	result := []*models.ActiveTunnel{}
-	for _, entries := range r.tunnels {
-		for _, e := range entries {
+	for _, g := range r.tunnels {
+		for _, e := range g.entries {
 			result = append(result, e.info)
 		}
 	}
@@ -231,7 +301,7 @@ func (d *sshDialer) DialContext(ctx context.Context, network, addr string) (net.
 
 // startDynamicForward starts a local SOCKS5 proxy server that tunnels all traffic
 // through the SSH connection. This is equivalent to OpenSSH's DynamicForward directive.
-func startDynamicForward(client *ssh.Client, hostKey string, hostName string, rule *DynamicForwardRule) error {
+func startDynamicForward(client *ssh.Client, hostKey string, owner uint64, hostName string, rule *DynamicForwardRule) error {
 	listenAddr := net.JoinHostPort(rule.BindAddress, rule.BindPort)
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
@@ -247,7 +317,10 @@ func startDynamicForward(client *ssh.Client, hostKey string, hostName string, ru
 		},
 		closer: listener,
 	}
-	globalTunnelRegistry.AddTunnel(hostKey, entry)
+	if !globalTunnelRegistry.AddTunnel(hostKey, owner, entry) {
+		listener.Close()
+		return nil
+	}
 
 	// Build SOCKS5 server with our custom SSH dialer so all traffic goes through SSH
 	srv := socks5.NewServer(
@@ -255,6 +328,7 @@ func startDynamicForward(client *ssh.Client, hostKey string, hostName string, ru
 	)
 
 	go func() {
+		defer globalTunnelRegistry.RemoveTunnelEntry(hostKey, owner, entry)
 		// Serve accepts connections until listener is closed
 		srv.Serve(listener)
 	}()
@@ -273,11 +347,6 @@ func SetupPortForwarding(client *ssh.Client, hostName string, hostKey string,
 		return func() {}
 	}
 
-	// Only apply port forwarding on the first SSH connection to this host
-	if globalTunnelRegistry.HasTunnels(hostKey) {
-		return func() {}
-	}
-
 	// Parse local forwards
 	localRules, _ := ParseForwardRules(localForwards)
 
@@ -287,30 +356,57 @@ func SetupPortForwarding(client *ssh.Client, hostName string, hostKey string,
 	// Parse dynamic forwards
 	dynamicRules, _ := ParseDynamicForwardRules(dynamicForwards)
 
+	if len(localRules) == 0 && len(remoteRules) == 0 && len(dynamicRules) == 0 {
+		return func() {}
+	}
+
+	// Atomically claim port forwarding for this host (only first connection wins)
+	owner, ok := globalTunnelRegistry.Reserve(hostKey)
+	if !ok {
+		return func() {}
+	}
+
 	// Set up local forwards
 	for _, rule := range localRules {
-		startLocalForward(client, hostKey, hostName, rule)
+		startLocalForward(client, hostKey, owner, hostName, rule)
 	}
 
 	// Set up remote forwards
 	for _, rule := range remoteRules {
-		startRemoteForward(client, hostKey, hostName, rule)
+		startRemoteForward(client, hostKey, owner, hostName, rule)
 	}
 
 	// Set up dynamic (SOCKS5) forwards
 	for _, rule := range dynamicRules {
-		startDynamicForward(client, hostKey, hostName, rule)
+		startDynamicForward(client, hostKey, owner, hostName, rule)
 	}
 
-	return func() {
-		globalTunnelRegistry.RemoveTunnels(hostKey)
+	if !globalTunnelRegistry.FinishSetup(hostKey, owner) {
+		return func() {}
 	}
+
+	var once sync.Once
+	cleanup := func() {
+		once.Do(func() {
+			globalTunnelRegistry.RemoveTunnels(hostKey, owner)
+		})
+	}
+
+	// Also clean up tunnels automatically if the underlying SSH connection drops.
+	if client != nil {
+		go func() {
+			_ = client.Wait()
+			cleanup()
+		}()
+	}
+
+	return cleanup
 }
 
 // startLocalForward sets up a local-to-remote port forwarding tunnel.
 // Local TCP listener accepts connections and forwards them through the SSH connection
 // to the remote host:port.
-func startLocalForward(client *ssh.Client, hostKey string, hostName string, rule *PortForwardRule) error {
+func startLocalForward(client *ssh.Client, hostKey string, owner uint64, hostName string, rule *PortForwardRule) error {
 	listenAddr := net.JoinHostPort(rule.BindAddress, rule.BindPort)
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
@@ -328,10 +424,14 @@ func startLocalForward(client *ssh.Client, hostKey string, hostName string, rule
 		},
 		closer: listener,
 	}
-	globalTunnelRegistry.AddTunnel(hostKey, entry)
+	if !globalTunnelRegistry.AddTunnel(hostKey, owner, entry) {
+		listener.Close()
+		return nil
+	}
 
 	remoteAddr := net.JoinHostPort(rule.Host, rule.HostPort)
 	go func() {
+		defer globalTunnelRegistry.RemoveTunnelEntry(hostKey, owner, entry)
 		for {
 			localConn, err := listener.Accept()
 			if err != nil {
@@ -357,7 +457,7 @@ func startLocalForward(client *ssh.Client, hostKey string, hostName string, rule
 // startRemoteForward sets up a remote-to-local port forwarding tunnel.
 // The SSH server listens on a remote port and forwards connections back through
 // the SSH connection to a local host:port.
-func startRemoteForward(client *ssh.Client, hostKey string, hostName string, rule *PortForwardRule) error {
+func startRemoteForward(client *ssh.Client, hostKey string, owner uint64, hostName string, rule *PortForwardRule) error {
 	remoteListenAddr := net.JoinHostPort(rule.BindAddress, rule.BindPort)
 	listener, err := client.Listen("tcp", remoteListenAddr)
 	if err != nil {
@@ -375,10 +475,14 @@ func startRemoteForward(client *ssh.Client, hostKey string, hostName string, rul
 		},
 		closer: listener,
 	}
-	globalTunnelRegistry.AddTunnel(hostKey, entry)
+	if !globalTunnelRegistry.AddTunnel(hostKey, owner, entry) {
+		listener.Close()
+		return nil
+	}
 
 	localAddr := net.JoinHostPort(rule.Host, rule.HostPort)
 	go func() {
+		defer globalTunnelRegistry.RemoveTunnelEntry(hostKey, owner, entry)
 		for {
 			remoteConn, err := listener.Accept()
 			if err != nil {

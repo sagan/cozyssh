@@ -1450,7 +1450,10 @@ func ImportSSHConfigHosts(deviceName string, hostNames []string) error {
 	}
 
 	localCfgPath := filepath.Join(gCfg.AbsSSHDir, "config")
-	existing, _ := os.ReadFile(localCfgPath)
+	existing, err := os.ReadFile(localCfgPath)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read local ssh config: %w", err)
+	}
 	combined := strings.TrimRight(string(existing), "\n") + "\n\n" + strings.Join(cleanBlocks, "\n\n") + "\n"
 
 	return common.AtomicWriteFileContents(localCfgPath, []byte(combined))
@@ -1491,7 +1494,10 @@ func ImportKnownHostsLines(deviceName string, lines []string, force bool) error 
 		return fmt.Errorf("config not initialized")
 	}
 	localPath := filepath.Join(gCfg.AbsSSHDir, "known_hosts")
-	localData, _ := os.ReadFile(localPath)
+	localData, err := os.ReadFile(localPath)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read local known_hosts: %w", err)
+	}
 
 	// Build existing local map: pattern -> keyType -> index of line in localLines
 	localKH := map[string]map[string]int{}

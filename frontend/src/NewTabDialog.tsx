@@ -485,12 +485,12 @@ export default function NewTabDialog({ isMobile, isTouch }: NewTabDialogProps) {
   }, [viewMode]);
 
   useEffect(() => {
-    if (viewMode === "tunnels") {
+    if (newTabDialogOpen && viewMode === "tunnels") {
       fetchActiveTunnels();
       const interval = setInterval(fetchActiveTunnels, 3000);
       return () => clearInterval(interval);
     }
-  }, [viewMode]);
+  }, [newTabDialogOpen, viewMode]);
 
   useEffect(() => {
     if (newTabDialogOpen) {

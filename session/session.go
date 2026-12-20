@@ -62,6 +62,8 @@ type Session struct {
 	SSHClient           *sshmanager.PooledClient
 
 	mu        sync.Mutex
+	closed    bool
+	closeCh   chan struct{}
 	listeners []chan []byte
 }
 
@@ -112,6 +114,7 @@ func NewSession(id, host string, r io.Reader, w io.Writer,
 		CloseFunc:  closeFunc,
 		ResizeFunc: resizeFunc,
 		Buffer:     NewCircularBuffer(50000), // ~50KB buffer
+		closeCh:    make(chan struct{}),
 		listeners:  make([]chan []byte, 0),
 	}
 
@@ -120,10 +123,32 @@ func NewSession(id, host string, r io.Reader, w io.Writer,
 }
 
 func (s *Session) Resize(rows, cols uint16) error {
-	if s.ResizeFunc != nil {
-		return s.ResizeFunc(rows, cols)
+	s.mu.Lock()
+	resizeFunc := s.ResizeFunc
+	s.mu.Unlock()
+	if resizeFunc != nil {
+		return resizeFunc(rows, cols)
 	}
 	return nil
+}
+
+// UpdateFuncs atomically replaces CloseFunc and ResizeFunc if the session is still open.
+// Returns false if the session has already been closed.
+func (s *Session) UpdateFuncs(closeFunc func() error, resizeFunc func(rows, cols uint16) error) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	s.CloseFunc = closeFunc
+	s.ResizeFunc = resizeFunc
+	return true
+}
+
+func (s *Session) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 func (s *Session) run() {
@@ -152,11 +177,17 @@ func (s *Session) run() {
 			// auto-reconnecting.
 			normalExit := errors.Is(err, io.EOF)
 
-			if !normalExit && s.RetryFunc != nil {
+			if !normalExit && s.RetryFunc != nil && !s.isClosed() {
 				// Network / unexpected error: attempt reconnection.
 				reconnected := false
 				for range 30 { // Retry up to 30 times (~1 min)
-					time.Sleep(3 * time.Second)
+					select {
+					case <-s.closeCh:
+					case <-time.After(3 * time.Second):
+					}
+					if s.isClosed() {
+						break
+					}
 					nr, nw, rErr := s.RetryFunc()
 					if rErr != nil {
 						errStr := strings.ToLower(rErr.Error())
@@ -190,6 +221,7 @@ func (s *Session) run() {
 			s.listeners = nil
 			s.mu.Unlock()
 			GlobalManager.Remove(s.ID)
+			s.Close()
 			break
 		}
 	}
@@ -241,7 +273,21 @@ func (s *Session) BroadcastTabState() {
 }
 
 func (s *Session) Close() error {
-	return s.CloseFunc()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	if s.closeCh != nil {
+		close(s.closeCh)
+	}
+	closeFunc := s.CloseFunc
+	s.mu.Unlock()
+	if closeFunc != nil {
+		return closeFunc()
+	}
+	return nil
 }
 
 func (s *Session) Steal() {

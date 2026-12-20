@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/url"
 	"os"
@@ -51,6 +52,13 @@ type PooledClient struct {
 	Env           []string
 	Mu            sync.Mutex
 	Refs          int
+	closed        bool
+}
+
+type closerFunc func() error
+
+func (f closerFunc) Close() error {
+	return f()
 }
 
 func (p *PooledClient) AddRef() {
@@ -59,14 +67,41 @@ func (p *PooledClient) AddRef() {
 	p.Mu.Unlock()
 }
 
+// AddCloserFunc registers a cleanup function to be invoked when the last
+// reference to this PooledClient is released. If the client is already closed,
+// fn is invoked immediately.
+func (p *PooledClient) AddCloserFunc(fn func()) {
+	if fn == nil {
+		return
+	}
+	p.Mu.Lock()
+	if p.closed || p.Refs <= 0 {
+		p.Mu.Unlock()
+		fn()
+		return
+	}
+	p.Closers = append(p.Closers, closerFunc(func() error {
+		fn()
+		return nil
+	}))
+	p.Mu.Unlock()
+}
+
 func (p *PooledClient) Release() {
 	p.Mu.Lock()
 	p.Refs--
-	if p.Refs <= 0 {
-		p.Client.Close()
-		for _, c := range p.Closers {
+	if p.Refs <= 0 && !p.closed {
+		p.closed = true
+		closers := p.Closers
+		p.Closers = nil
+		p.Mu.Unlock()
+		if p.Client != nil {
+			p.Client.Close()
+		}
+		for _, c := range closers {
 			c.Close()
 		}
+		return
 	}
 	p.Mu.Unlock()
 }
@@ -154,13 +189,21 @@ func readConfigLines() ([]string, error) {
 
 func writeConfigLines(lines []string) error {
 	path := getSSHConfigPath()
-	os.MkdirAll(filepath.Dir(path), 0700)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
 	return common.AtomicWriteFile(path, func(writer io.Writer) error {
 		for _, line := range lines {
-			writer.Write([]byte(line))
-			writer.Write([]byte{0x0a}) // \n
+			if _, err := writer.Write([]byte(line)); err != nil {
+				return err
+			}
+			if _, err := writer.Write([]byte{0x0a}); err != nil { // \n
+				return err
+			}
 		}
-		writer.Write([]byte{0x0a})
+		if _, err := writer.Write([]byte{0x0a}); err != nil {
+			return err
+		}
 		return nil
 	})
 }
@@ -843,6 +886,99 @@ func DeleteKnownHost(hostname string, port string) error {
 	return nil
 }
 
+// ensureKnownHostsFile creates knownHostsFile with 0600 permissions if it does not yet exist,
+// using O_CREATE|O_EXCL so an existing file can never be truncated or overwritten.
+func ensureKnownHostsFile(knownHostsFile string) error {
+	if err := os.MkdirAll(filepath.Dir(knownHostsFile), 0700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(knownHostsFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		if os.IsExist(err) {
+			return nil
+		}
+		return err
+	}
+	return f.Close()
+}
+
+// appendKnownHostLine atomically appends a single host key line to knownHostsFile under mu.
+func appendKnownHostLine(knownHostsFile string, line string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	return appendKnownHostLineLocked(knownHostsFile, line)
+}
+
+func appendKnownHostLineLocked(knownHostsFile string, line string) error {
+	if err := os.MkdirAll(filepath.Dir(knownHostsFile), 0700); err != nil {
+		return err
+	}
+	existing, err := os.ReadFile(knownHostsFile)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+
+	var buf bytes.Buffer
+	buf.Write(existing)
+	if len(existing) > 0 && existing[len(existing)-1] != '\n' {
+		buf.WriteByte('\n')
+	}
+	buf.WriteString(line)
+	buf.WriteByte('\n')
+
+	return common.AtomicWriteFileContents(knownHostsFile, buf.Bytes())
+}
+
+// replaceKnownHostLines removes the specified 1-based line numbers from their files
+// and appends newLine to knownHostsFile atomically under mu.
+func replaceKnownHostLines(knownHostsFile string, linesToRemove map[string][]int, newLine string) error {
+	mu.Lock()
+	defer mu.Unlock()
+
+	cleanTarget := filepath.Clean(knownHostsFile)
+	appendedToTarget := false
+
+	for fname, lineNums := range linesToRemove {
+		content, err := os.ReadFile(fname)
+		if err != nil {
+			return err
+		}
+		lines := strings.Split(string(content), "\n")
+		skipMap := make(map[int]bool, len(lineNums))
+		for _, ln := range lineNums {
+			skipMap[ln] = true
+		}
+		var newLines []string
+		for idx, line := range lines {
+			if skipMap[idx+1] {
+				continue
+			}
+			newLines = append(newLines, line)
+		}
+
+		isTarget := filepath.Clean(fname) == cleanTarget
+		newContent := strings.Join(newLines, "\n")
+		if isTarget {
+			if newContent != "" && !strings.HasSuffix(newContent, "\n") {
+				newContent += "\n"
+			}
+			newContent += newLine + "\n"
+		}
+
+		if err := common.AtomicWriteFileContents(fname, []byte(newContent)); err != nil {
+			return err
+		}
+		if isTarget {
+			appendedToTarget = true
+		}
+	}
+
+	if !appendedToTarget {
+		return appendKnownHostLineLocked(knownHostsFile, newLine)
+	}
+	return nil
+}
+
 type TerminalUI interface {
 	Prompt(string) (string, error)
 	PromptMasked(string) (string, error)
@@ -1176,10 +1312,7 @@ func getSSHClient(name string, term TerminalUI, identity string,
 			return &knownhosts.KeyError{}
 		}
 	} else {
-		os.MkdirAll(filepath.Dir(knownHostsFile), 0700)
-		if _, err := os.Stat(knownHostsFile); os.IsNotExist(err) {
-			common.AtomicWriteFileContents(knownHostsFile, []byte(""))
-		}
+		_ = ensureKnownHostsFile(knownHostsFile)
 		khCallback, khErr = knownhosts.New(knownHostsFile)
 		if khErr != nil {
 			if term != nil {
@@ -1305,11 +1438,12 @@ func getSSHClient(name string, term TerminalUI, identity string,
 					term.Print(fmt.Sprintf("\r\nAccepted host key for '%s' via DNSSEC SSHFP (VerifyHostKeyDNS=yes).\r\n", hostname))
 				}
 				if !isKnownHostsNull {
-					f, e := os.OpenFile(knownHostsFile, os.O_APPEND|os.O_WRONLY, 0600)
-					if e == nil {
-						line := knownhosts.Line([]string{hostname, remote.String()}, key)
-						f.WriteString(line + "\n")
-						f.Close()
+					line := knownhosts.Line([]string{hostname, remote.String()}, key)
+					if e := appendKnownHostLine(knownHostsFile, line); e != nil {
+						log.Printf("Failed to append host key to %s: %v", knownHostsFile, e)
+						if term != nil {
+							term.Print(fmt.Sprintf("\r\nWarning: failed to save host key to known_hosts: %v\r\n", e))
+						}
 					}
 				}
 				return nil
@@ -1329,11 +1463,12 @@ func getSSHClient(name string, term TerminalUI, identity string,
 			switch strictHostKeyChecking {
 			case "no":
 				if !isKnownHostsNull {
-					f, e := os.OpenFile(knownHostsFile, os.O_APPEND|os.O_WRONLY, 0600)
-					if e == nil {
-						line := knownhosts.Line([]string{hostname, remote.String()}, key)
-						f.WriteString(line + "\n")
-						f.Close()
+					line := knownhosts.Line([]string{hostname, remote.String()}, key)
+					if e := appendKnownHostLine(knownHostsFile, line); e != nil {
+						log.Printf("Failed to append host key to %s: %v", knownHostsFile, e)
+						if term != nil {
+							term.Print(fmt.Sprintf("\r\nWarning: failed to save host key to known_hosts: %v\r\n", e))
+						}
 					}
 				}
 				return nil
@@ -1360,11 +1495,12 @@ func getSSHClient(name string, term TerminalUI, identity string,
 				resp = strings.ToLower(strings.TrimSpace(resp))
 				if resp == "yes" || resp == "y" {
 					if !isKnownHostsNull {
-						f, e := os.OpenFile(knownHostsFile, os.O_APPEND|os.O_WRONLY, 0600)
-						if e == nil {
-							line := knownhosts.Line([]string{hostname, remote.String()}, key)
-							f.WriteString(line + "\n")
-							f.Close()
+						line := knownhosts.Line([]string{hostname, remote.String()}, key)
+						if e := appendKnownHostLine(knownHostsFile, line); e != nil {
+							log.Printf("Failed to append host key to %s: %v", knownHostsFile, e)
+							if term != nil {
+								term.Print(fmt.Sprintf("\r\nWarning: failed to save host key to known_hosts: %v\r\n", e))
+							}
 						}
 					}
 					return nil
@@ -2280,10 +2416,7 @@ func createCopyIDHostKeyCallback(name string, hostStr string, portStr string, ex
 	var khErr error
 
 	if !isKnownHostsNull {
-		os.MkdirAll(filepath.Dir(knownHostsFile), 0700)
-		if _, err := os.Stat(knownHostsFile); os.IsNotExist(err) {
-			common.AtomicWriteFileContents(knownHostsFile, []byte(""))
-		}
+		_ = ensureKnownHostsFile(knownHostsFile)
 		khCallback, khErr = knownhosts.New(knownHostsFile)
 		if khErr != nil {
 			return nil, nil, khErr
@@ -2352,12 +2485,10 @@ func createCopyIDHostKeyCallback(name string, hostStr string, portStr string, ex
 				errCheck := khCallback(hostname, remote, key)
 				var keyErr *knownhosts.KeyError
 				if errors.As(errCheck, &keyErr) {
+					line := knownhosts.Line([]string{hostname, remote.String()}, key)
 					if len(keyErr.Want) == 0 {
-						f, e := os.OpenFile(knownHostsFile, os.O_APPEND|os.O_WRONLY, 0600)
-						if e == nil {
-							line := knownhosts.Line([]string{hostname, remote.String()}, key)
-							f.WriteString(line + "\n")
-							f.Close()
+						if e := appendKnownHostLine(knownHostsFile, line); e != nil {
+							log.Printf("Failed to append host key to %s: %v", knownHostsFile, e)
 						}
 					} else {
 						// Group mismatched line numbers by filename (usually knownHostsFile)
@@ -2365,35 +2496,8 @@ func createCopyIDHostKeyCallback(name string, hostStr string, portStr string, ex
 						for _, want := range keyErr.Want {
 							linesToRemove[want.Filename] = append(linesToRemove[want.Filename], want.Line)
 						}
-
-						for fname, lineNums := range linesToRemove {
-							content, errRead := os.ReadFile(fname)
-							if errRead != nil {
-								continue
-							}
-							lines := strings.Split(string(content), "\n")
-							skipMap := make(map[int]bool)
-							for _, ln := range lineNums {
-								skipMap[ln] = true
-							}
-							var newLines []string
-							for idx, line := range lines {
-								lineNum := idx + 1
-								if skipMap[lineNum] {
-									continue
-								}
-								newLines = append(newLines, line)
-							}
-							newContent := strings.Join(newLines, "\n")
-							_ = common.AtomicWriteFileContents(fname, []byte(newContent))
-						}
-
-						// Append the new correct key
-						f, e := os.OpenFile(knownHostsFile, os.O_APPEND|os.O_WRONLY, 0600)
-						if e == nil {
-							line := knownhosts.Line([]string{hostname, remote.String()}, key)
-							f.WriteString(line + "\n")
-							f.Close()
+						if e := replaceKnownHostLines(knownHostsFile, linesToRemove, line); e != nil {
+							log.Printf("Failed to update known_hosts %s: %v", knownHostsFile, e)
 						}
 					}
 				}
@@ -2424,11 +2528,9 @@ func createCopyIDHostKeyCallback(name string, hostStr string, portStr string, ex
 			} else {
 				if strictHostKeyChecking == "no" {
 					if !isKnownHostsNull {
-						f, e := os.OpenFile(knownHostsFile, os.O_APPEND|os.O_WRONLY, 0600)
-						if e == nil {
-							line := knownhosts.Line([]string{hostname, remote.String()}, key)
-							f.WriteString(line + "\n")
-							f.Close()
+						line := knownhosts.Line([]string{hostname, remote.String()}, key)
+						if e := appendKnownHostLine(knownHostsFile, line); e != nil {
+							log.Printf("Failed to append host key to %s: %v", knownHostsFile, e)
 						}
 					}
 					return nil

@@ -282,6 +282,27 @@ func HandleTerminal(w http.ResponseWriter, r *http.Request) {
 					stdout = localpty.InjectRemoteShellIntegration(stdin, stdout, shellIntegrationFlag, shellIntegrationType == 4)
 				}
 			}
+			var localFwd, remoteFwd, dynamicFwd string
+			if localForwards != "" || remoteForwards != "" || dynamicForwards != "" {
+				localFwd = localForwards
+				remoteFwd = remoteForwards
+				dynamicFwd = dynamicForwards
+			} else {
+				localFwd, remoteFwd, dynamicFwd = sshmanager.GetHostForwardRules(host)
+			}
+			var hostKey string
+			if localFwd != "" || remoteFwd != "" || dynamicFwd != "" {
+				if localFwd != "" {
+					localFwd = sshmanager.ExpandTokens(localFwd, host, "22", user, host, sessionID)
+				}
+				if remoteFwd != "" {
+					remoteFwd = sshmanager.ExpandTokens(remoteFwd, host, "22", user, host, sessionID)
+				}
+				hostKey = sshmanager.GetHostCanonicalKey(host)
+				cleanupTunnels := sshmanager.SetupPortForwarding(pClient.Client, host, hostKey, localFwd, remoteFwd, dynamicFwd)
+				pClient.AddCloserFunc(cleanupTunnels)
+			}
+
 			s = session.NewSession(sessionID, host, stdout, stdin, func() error {
 				sshSession.Close()
 				pClient.Release()
@@ -291,30 +312,6 @@ func HandleTerminal(w http.ResponseWriter, r *http.Request) {
 			})
 			s.SSHClient = pClient
 			s.CanonicalHostString = canonicalHostString
-
-			var localFwd, remoteFwd, dynamicFwd string
-			if localForwards != "" || remoteForwards != "" || dynamicForwards != "" {
-				localFwd = localForwards
-				remoteFwd = remoteForwards
-				dynamicFwd = dynamicForwards
-			} else {
-				localFwd, remoteFwd, dynamicFwd = sshmanager.GetHostForwardRules(host)
-			}
-			if localFwd != "" || remoteFwd != "" || dynamicFwd != "" {
-				if localFwd != "" {
-					localFwd = sshmanager.ExpandTokens(localFwd, host, "22", user, host, sessionID)
-				}
-				if remoteFwd != "" {
-					remoteFwd = sshmanager.ExpandTokens(remoteFwd, host, "22", user, host, sessionID)
-				}
-				hostKey := sshmanager.GetHostCanonicalKey(host)
-				cleanupTunnels := sshmanager.SetupPortForwarding(pClient.Client, host, hostKey, localFwd, remoteFwd, dynamicFwd)
-				originalClose := s.CloseFunc
-				s.CloseFunc = func() error {
-					cleanupTunnels()
-					return originalClose()
-				}
-			}
 
 			s.RetryFunc = func() (io.Reader, io.Writer, error) {
 				s.Broadcast(append([]byte(models.WS_MSG_PREFIX_STATE), models.WsMsgStateDisconnected...))
@@ -346,13 +343,16 @@ func HandleTerminal(w http.ResponseWriter, r *http.Request) {
 						return nil, nil, err
 					}
 				}
-				s.CloseFunc = func() error {
+				if !s.UpdateFuncs(func() error {
 					newSess.Close()
 					newPClient.Release()
 					return nil
-				}
-				s.ResizeFunc = func(rows, cols uint16) error {
+				}, func(rows, cols uint16) error {
 					return newSess.WindowChange(int(rows), int(cols))
+				}) {
+					newSess.Close()
+					newPClient.Release()
+					return nil, nil, fmt.Errorf("fatal: session closed")
 				}
 				sshSession.Close()
 				pClient.Release()
@@ -360,6 +360,11 @@ func HandleTerminal(w http.ResponseWriter, r *http.Request) {
 				sshSession = newSess
 				s.SSHClient = pClient
 				s.CanonicalHostString = newCanonicalHostString
+
+				if localFwd != "" || remoteFwd != "" || dynamicFwd != "" {
+					cleanupTunnels := sshmanager.SetupPortForwarding(pClient.Client, host, hostKey, localFwd, remoteFwd, dynamicFwd)
+					pClient.AddCloserFunc(cleanupTunnels)
+				}
 
 				s.Broadcast(append([]byte(models.WS_MSG_PREFIX_STATE), models.WsMsgStateConnected...))
 

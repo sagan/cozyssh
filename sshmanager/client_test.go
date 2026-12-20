@@ -332,3 +332,45 @@ func TestDeleteKnownHost(t *testing.T) {
 		t.Errorf("expected other.com entry to remain")
 	}
 }
+
+func TestEnsureAndAppendKnownHostLine(t *testing.T) {
+	dir := t.TempDir()
+	khPath := filepath.Join(dir, "known_hosts")
+
+	// 1. ensureKnownHostsFile creates an empty file when missing.
+	if err := ensureKnownHostsFile(khPath); err != nil {
+		t.Fatalf("ensureKnownHostsFile failed: %v", err)
+	}
+
+	// Seed without trailing newline.
+	line1 := "host1.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA1111"
+	if err := os.WriteFile(khPath, []byte(line1), 0600); err != nil {
+		t.Fatalf("seed write failed: %v", err)
+	}
+
+	// 2. ensureKnownHostsFile must NOT overwrite an existing file.
+	if err := ensureKnownHostsFile(khPath); err != nil {
+		t.Fatalf("ensureKnownHostsFile on existing file failed: %v", err)
+	}
+	got, err := os.ReadFile(khPath)
+	if err != nil {
+		t.Fatalf("read failed: %v", err)
+	}
+	if string(got) != line1 {
+		t.Fatalf("ensureKnownHostsFile altered existing file: got %q, want %q", string(got), line1)
+	}
+
+	// 3. appendKnownHostLine inserts missing newline and appends atomically.
+	line2 := "host2.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA2222"
+	if err := appendKnownHostLine(khPath, line2); err != nil {
+		t.Fatalf("appendKnownHostLine failed: %v", err)
+	}
+	got, err = os.ReadFile(khPath)
+	if err != nil {
+		t.Fatalf("read failed: %v", err)
+	}
+	want := line1 + "\n" + line2 + "\n"
+	if string(got) != want {
+		t.Errorf("unexpected known_hosts content:\ngot:\n%q\nwant:\n%q", string(got), want)
+	}
+}

@@ -1,7 +1,6 @@
 package common
 
 import (
-	"bytes"
 	"crypto/rand"
 	"fmt"
 	"io"
@@ -9,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strings"
 
 	"codeberg.org/sdassow/atomic"
@@ -55,18 +55,79 @@ func ExpandPath(fspath string) string {
 }
 
 // Atomically writes data to a file with 0600 permission.
-// It uses a temporary file and atomic rename to ensure that the file is either fully written or not written at all.
-// This prevents data corruption in case of an interruption during the write operation.
+// It uses a temporary file, fsync, and atomic rename to ensure that the file is either fully written or not written at all.
+// This prevents data corruption or loss in case of an interruption or out-of-disk-space error during the write operation.
 func AtomicWriteFile(path string, writeContent func(writer io.Writer) error) error {
-	reader, writer := io.Pipe()
-	go func() {
-		writer.CloseWithError(writeContent(writer))
+	return AtomicWriteFileWithMode(path, 0600, writeContent)
+}
+
+// AtomicWriteFileWithMode atomically writes data to path with the given file mode.
+// If mode is 0, it preserves the existing file's mode or defaults to 0644 for new files.
+func AtomicWriteFileWithMode(path string, mode os.FileMode, writeContent func(writer io.Writer) error) error {
+	dir, file := filepath.Split(path)
+	if dir == "" {
+		dir = "."
+	}
+
+	f, err := os.CreateTemp(dir, "."+file+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("cannot create temp file: %w", err)
+	}
+	tmpName := f.Name()
+	committed := false
+	closed := false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+		if !committed {
+			_ = os.Remove(tmpName)
+		}
 	}()
-	return atomic.WriteFile(path, reader, atomic.FileMode(0600))
+
+	if err := writeContent(f); err != nil {
+		return fmt.Errorf("cannot write data to tempfile %q: %w", tmpName, err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("cannot flush tempfile %q: %w", tmpName, err)
+	}
+	srcInfo, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("cannot close tempfile %q: %w", tmpName, err)
+	}
+	closed = true
+
+	targetMode := mode
+	if targetMode == 0 {
+		if destInfo, statErr := os.Stat(path); statErr == nil {
+			targetMode = destInfo.Mode().Perm()
+		} else if os.IsNotExist(statErr) {
+			targetMode = 0644
+		} else {
+			return statErr
+		}
+	}
+	if targetMode != 0 && targetMode != srcInfo.Mode().Perm() {
+		if err := os.Chmod(tmpName, targetMode); err != nil {
+			return fmt.Errorf("cannot set filemode on tempfile %q: %w", tmpName, err)
+		}
+	}
+
+	if err := atomic.ReplaceFile(tmpName, path); err != nil {
+		return fmt.Errorf("cannot replace %q with tempfile %q: %w", path, tmpName, err)
+	}
+	committed = true
+	return nil
 }
 
 func AtomicWriteFileContents(path string, data []byte) error {
-	return atomic.WriteFile(path, bytes.NewReader(data), atomic.FileMode(0600))
+	return AtomicWriteFile(path, func(writer io.Writer) error {
+		_, err := writer.Write(data)
+		return err
+	})
 }
 
 func IsSameOrigin(r *http.Request) bool {
