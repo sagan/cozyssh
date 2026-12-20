@@ -92,6 +92,7 @@ export const MISC_FUNCTIONS = [
   { value: "TOGGLE_SIDEBAR_ALL", label: t("Toggle Sidebar All"), shortcut: "ctrl+alt+2" },
   { value: "TOGGLE_SIDEBAR_AUTO", label: t("Toggle Sidebar Auto"), shortcut: "ctrl+alt+3" },
   { value: "TOGGLE_SIDEBAR_GROUPS", label: t("Toggle Sidebar Groups"), shortcut: "ctrl+alt+g" },
+  { value: "TOGGLE_FORCE_MOBILE_VIEW", label: t("Toggle Force Mobile View"), shortcut: "alt+shift+enter" },
   { value: "OPEN_SCRATCHPAD", label: t("Open Scratchpad"), shortcut: "alt+s" },
   { value: "OPEN_DASHBOARD_DIALOG", label: t("Open Dashboard Dialog") },
   { value: "OPEN_NEW_HOST_DIALOG", label: t("Open New Host Dialog") },

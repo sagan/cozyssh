@@ -388,21 +388,22 @@ export default function TerminalGrid({
             }}
           >
             <Box sx={{ display: "flex", textAlign: "center", justifyContent: "center", gap: 3, mb: 4 }}>
-              <Tooltip title={t("Open Sidebar") + " (alt+i)"}>
-                <IconButton
-                  onClick={() => setMobileOpen(true)}
-                  sx={{
-                    display: { md: "none" },
-                    width: 64,
-                    height: 64,
-                    bgcolor: "background.paper",
-                    boxShadow: 2,
-                    "&:hover": { bgcolor: "action.hover" },
-                  }}
-                >
-                  <MenuIcon sx={{ fontSize: 32 }} />
-                </IconButton>
-              </Tooltip>
+              {isMobile && (
+                <Tooltip title={t("Open Sidebar") + " (alt+i)"}>
+                  <IconButton
+                    onClick={() => setMobileOpen(true)}
+                    sx={{
+                      width: 64,
+                      height: 64,
+                      bgcolor: "background.paper",
+                      boxShadow: 2,
+                      "&:hover": { bgcolor: "action.hover" },
+                    }}
+                  >
+                    <MenuIcon sx={{ fontSize: 32 }} />
+                  </IconButton>
+                </Tooltip>
+              )}
               <Tooltip title={t("New Tab") + " (alt+o)"}>
                 <IconButton
                   onClick={() => {

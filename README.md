@@ -154,6 +154,7 @@ CozySSH is a lightweight, mobile-friendly, full-fledged & self-hosted web-based 
   - `Alt + Shift + J / Alt + Shift + K` : Scroll terminal down / up by a page
   - `Ctrl + Alt + J / Ctrl + Alt + K` : Scroll terminal to bottom / top
   - `Alt + Enter` : Toggle fullscreen of main terminal area
+  - `Alt + Shift + Enter`: Toggle Force Mobile View
   - `Alt + Backquote` : Close any modal (Dialog / Menu / Popover). Similar to `Escape` but works even if terminal is in fullscreen mode
   - `Alt + Shift + Backquote` : Force close all modals. Also close all toasts.
   - `Alt + - / Alt + +` : Decrease / increase terminal font size

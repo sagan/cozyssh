@@ -275,15 +275,17 @@ export default function TabBar({
             setTabBarContextMenu({ mouseX: e.clientX - 2, mouseY: e.clientY - 4 });
           }}
         >
-          <IconButton
-            color="inherit"
-            aria-label={t("Open drawer")}
-            edge="start"
-            onClick={() => setMobileOpen((a) => !a)}
-            sx={{ ml: 1, display: { md: "none" } }}
-          >
-            <MenuIcon />
-          </IconButton>
+          {isMobile && (
+            <IconButton
+              color="inherit"
+              aria-label={t("Open drawer")}
+              edge="start"
+              onClick={() => setMobileOpen((a) => !a)}
+              sx={{ ml: 1 }}
+            >
+              <MenuIcon />
+            </IconButton>
+          )}
           <Box sx={{ flexGrow: 1, minWidth: 0, overflow: "hidden" }}>
             <Tabs
               id="tabs"

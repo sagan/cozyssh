@@ -329,6 +329,7 @@ export const appShortcuts = new Set([
   "alt+`",
   "alt+shift+~",
   "alt+enter",
+  "alt+shift+enter",
   "ctrl+alt+r",
   "ctrl+alt+shift+r",
   "ctrl+alt+0",

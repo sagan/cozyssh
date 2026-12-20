@@ -88,6 +88,7 @@ interface DashboardProps {
 
 export default function Dashboard({ initialData, setMuiTheme }: DashboardProps) {
   const mobileAppletsOpen = useStore((state) => state.mobileAppletsOpen);
+  const forceMobileView = useStore((state) => state.forceMobileView);
   const groups = useStore(
     useShallow((state) =>
       [
@@ -120,7 +121,8 @@ export default function Dashboard({ initialData, setMuiTheme }: DashboardProps) 
   const [keyboardHeight, setKeyboardHeight] = useState(0);
 
   const theme = useTheme();
-  const isMobile = useMediaQuery(theme.breakpoints.down("md"));
+  const isMobileScreen = useMediaQuery(theme.breakpoints.down("md"));
+  const isMobile = isMobileScreen || forceMobileView;
   const isTouch = useMediaQuery("(pointer: coarse)");
   const hasSidebarApplet = useMemo(() => !!applets.find((a) => a.position === "sidebar"), [applets]);
 
@@ -565,6 +567,7 @@ export default function Dashboard({ initialData, setMuiTheme }: DashboardProps) 
       <Box id="main-ui" sx={{ display: "flex", height: viewportHeight, overflow: "hidden" }}>
         <Sidebar
           isMobile={isMobile}
+          isMobileScreen={isMobileScreen}
           isTouch={isTouch}
           onAttach={(session) => {
             setMobileOpen(false);

@@ -76,6 +76,7 @@ import {
   BROWSER_STORAGE_KEY_AUTO_EXPANDED,
   BROWSER_STORAGE_KEY_EXPANDED_GROUPS,
   BROWSER_STORAGE_KEY_FAV_EXPANDED,
+  BROWSER_STORAGE_KEY_FORCE_MOBILE_VIEW,
   BROWSER_STORAGE_KEY_LOCAL_VARS,
   BROWSER_STORAGE_KEY_RECENT_BUTTONS,
   BROWSER_STORAGE_KEY_RECENTS,
@@ -286,6 +287,7 @@ interface Store {
   searchOpen: boolean;
   mobileOpen: boolean;
   mobileAppletsOpen: boolean;
+  forceMobileView: boolean;
   activeGroup: string;
   recents: Recent[];
   toasts: Toast[];
@@ -453,6 +455,7 @@ export const useStore = create<Store>(
       searchOpen: false,
       mobileOpen: false,
       mobileAppletsOpen: false,
+      forceMobileView: loadFromStorage(BROWSER_STORAGE_KEY_FORCE_MOBILE_VIEW, false),
       activeGroup: loadFromStorage(BROWSER_STORAGE_KEY_ACTIVE_GROUP, DEFAULT_BUTTON_GROUP),
       recents: loadFromStorage(BROWSER_STORAGE_KEY_RECENTS, []),
       toasts: [],
@@ -1201,6 +1204,18 @@ export const setExpandedGroups = (update: Set<string> | ((prev: Set<string>) => 
     return { expandedGroups };
   });
 
+export const setForceMobileView = (update?: boolean | ((prev: boolean) => boolean)) =>
+  useStore.setState((state) => {
+    const forceMobileView =
+      update === undefined
+        ? !state.forceMobileView
+        : typeof update === "function"
+          ? update(state.forceMobileView)
+          : update;
+    localStorage.setItem(BROWSER_STORAGE_KEY_FORCE_MOBILE_VIEW, JSON.stringify(forceMobileView));
+    return { forceMobileView };
+  });
+
 export const toggleExpandAllGroups = (open?: boolean) => {
   const { expandedGroups, groups } = getStore();
   open = open ?? JSON.stringify(Array.from(expandedGroups).sort()) !== JSON.stringify([...groups].sort());
@@ -1296,6 +1311,10 @@ window.addEventListener("storage", (e) => {
         break;
       case BROWSER_STORAGE_KEY_EXPANDED_GROUPS:
         useStore.setState({ expandedGroups: e.newValue ? new Set(JSON.parse(e.newValue)) : new Set<string>() });
+        break;
+      case BROWSER_STORAGE_KEY_FORCE_MOBILE_VIEW:
+        useStore.setState({ forceMobileView: e.newValue ? JSON.parse(e.newValue) : false });
+        break;
     }
   } catch (err) {
     console.warn("Failed to sync cross-tab localStorage update:", err);
@@ -3631,6 +3650,11 @@ export async function runButton(
         }
         case "TOGGLE_SIDEBAR_GROUPS": {
           toggleExpandAllGroups();
+          break;
+        }
+        case "TOGGLE_FORCE_MOBILE_VIEW": {
+          setForceMobileView();
+          setMobileOpen(false);
           break;
         }
         case "OPEN_SCRATCHPAD":

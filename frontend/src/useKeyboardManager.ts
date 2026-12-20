@@ -71,6 +71,7 @@ import {
   setMobileOpen,
   toggleMarkMode,
   toggleBroadcastMode,
+  setForceMobileView,
 } from "./store";
 
 const handleKeyDown = (e: KeyboardEvent) => {
@@ -132,6 +133,11 @@ const handleKeyDown = (e: KeyboardEvent) => {
         document.getElementById("main-content")?.requestFullscreen();
         triggerFocus();
       }
+      return;
+    }
+    case "alt+shift+enter": {
+      e.preventDefault();
+      setForceMobileView();
       return;
     }
     case "ctrl+alt+r": {
@@ -407,6 +413,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
       if (activeTab?.activePaneId) {
         const pid = activeTab.activePaneId;
         setActivePaneId(pid);
+        setMobileOpen(false);
         triggerFocus();
       }
       return;
@@ -418,6 +425,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
       const activeTab = tabs.find((t) => t.id === activeTabId);
       if (activeTab) {
         activatePane(activeTab.panes[0]!.id, activeTab.id);
+        setMobileOpen(false);
         triggerFocus();
       }
       return;

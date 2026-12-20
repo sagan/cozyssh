@@ -157,6 +157,7 @@ import {
   setHostFormData,
   setInitialHostFormData,
   setMobileOpen,
+  setForceMobileView,
   setTagsExpanded,
   triggerFocus,
   useStore,
@@ -235,12 +236,14 @@ const PASSWORD_PLACEHOLDER = "***";
 
 export default function Sidebar({
   isMobile,
+  isMobileScreen,
   isTouch,
   onOpenScratchpad,
   onAttach,
   onRefresh,
 }: {
   isMobile: boolean;
+  isMobileScreen: boolean;
   isTouch: boolean;
   onOpenScratchpad: () => void;
   onAttach: (s: Session) => void;
@@ -261,6 +264,7 @@ export default function Sidebar({
     ),
   );
   const mobileOpen = useStore((state) => state.mobileOpen);
+  const forceMobileView = useStore((state) => state.forceMobileView);
   const hostFormData = useStore((state) => state.hostFormData);
   const hosts = useStore((state) => state.hosts);
   const groups = useStore((state) => state.groups);
@@ -526,7 +530,7 @@ export default function Sidebar({
           if (!retryRes.ok) {
             throw new Error(
               t("Failed to verify WebDAV connection with the provided key:") +
-                ` status=${retryRes.status}, msg=${await retryRes.text()}`,
+              ` status=${retryRes.status}, msg=${await retryRes.text()}`,
             );
           }
 
@@ -618,16 +622,16 @@ export default function Sidebar({
       !(await dialogs.confirm(
         t("Are you sure you want to clear WebDAV settings?"),
         t("It will not remove any existing files from WebDAV server.") +
-          (webdavEncrypted
-            ? " " +
-              t("The WebDAV remote directory is encrypted with master key:") +
-              " " +
-              masterKey +
-              ". " +
-              t("If you proceed, the master key will be deleted from CozySSH server.") +
-              " " +
-              t("Make sure you have a backup of it.")
-            : ""),
+        (webdavEncrypted
+          ? " " +
+          t("The WebDAV remote directory is encrypted with master key:") +
+          " " +
+          masterKey +
+          ". " +
+          t("If you proceed, the master key will be deleted from CozySSH server.") +
+          " " +
+          t("Make sure you have a backup of it.")
+          : ""),
         webdavEncrypted,
       ))
     ) {
@@ -1081,11 +1085,11 @@ export default function Sidebar({
       if (text.includes("Saved passwords are locked")) {
         const action = await dialogs.confirm(
           t("Saved passwords are locked.") +
-            " " +
-            t("Would you like to enter your old app password to unlock and re-encrypt them?") +
-            " (" +
-            t("Selecting Cancel will let you choose to Force Update instead.") +
-            ")",
+          " " +
+          t("Would you like to enter your old app password to unlock and re-encrypt them?") +
+          " (" +
+          t("Selecting Cancel will let you choose to Force Update instead.") +
+          ")",
         );
 
         if (action) {
@@ -1129,8 +1133,8 @@ export default function Sidebar({
         } else {
           const forceConfirm = await dialogs.confirm(
             t("Force updating the app password will permanently discard/wipe all saved SSH passwords.") +
-              " " +
-              t("Are you sure you want to proceed?"),
+            " " +
+            t("Are you sure you want to proceed?"),
           );
           if (forceConfirm) {
             const forceRes = await fetch("/api/settings/password", {
@@ -1525,12 +1529,12 @@ export default function Sidebar({
     if (
       !(await dialogs.confirm(
         t("Will delete this group:") +
-          " " +
-          G +
-          ". " +
-          t("Are you sure?") +
-          " " +
-          t("Belonging servers will be relocated to parent group or ungrouped."),
+        " " +
+        G +
+        ". " +
+        t("Are you sure?") +
+        " " +
+        t("Belonging servers will be relocated to parent group or ungrouped."),
       ))
     ) {
       return;
@@ -2365,6 +2369,19 @@ export default function Sidebar({
           >
             {t("Dashboard")}
           </MenuItem>
+          {!isMobileScreen && (
+            <MenuItem
+              id="main-menu-force-mobile-view"
+              onClick={() => {
+                closeContextMenus();
+                setForceMobileView();
+                setMobileOpen(false);
+              }}
+            >
+              {forceMobileView ? "✓ " : ""}
+              {t("Force Mobile View")} (alt+shift+enter)
+            </MenuItem>
+          )}
           <ExtraMenu
             extraMenu={extraMainMenu}
             // eslint-disable-next-line @typescript-eslint/prefer-as-const
@@ -2795,9 +2812,8 @@ export default function Sidebar({
               }
               const target = contextMenu.target;
               closeContextMenus();
-              const url = `${window.location.origin}/#${
-                target.source !== "known_hosts" ? target.name : hostLabel(target, true)
-              }`;
+              const url = `${window.location.origin}/#${target.source !== "known_hosts" ? target.name : hostLabel(target, true)
+                }`;
               navigator.clipboard.writeText(url);
             }}
           >
@@ -2868,16 +2884,16 @@ export default function Sidebar({
               const currentGroup = getHostGroupPath(target);
               const dstGroup = await dialogs.prompt(
                 t("Move server to new group. ") +
-                  t("Server:") +
-                  " " +
-                  target.name +
-                  "; " +
-                  t("Current group:") +
-                  " " +
-                  (currentGroup || t("<none>")) +
-                  ". " +
-                  t("Select new group:") +
-                  " ",
+                t("Server:") +
+                " " +
+                target.name +
+                "; " +
+                t("Current group:") +
+                " " +
+                (currentGroup || t("<none>")) +
+                ". " +
+                t("Select new group:") +
+                " ",
                 currentGroup || "",
                 {
                   options: [{ value: "", label: t("(no group)") }, ...groups],
@@ -3348,15 +3364,15 @@ export default function Sidebar({
                           !(await dialogs.confirm(
                             t("Disable system keyring"),
                             t("It will remove the saved app password from system keyring.") +
-                              " " +
-                              t("You MUST save your app password manually before proceeding.") +
-                              " " +
-                              t("Otherwise all your saved SSH passwords will be lost.") +
-                              " " +
-                              t("Your app password is: ") +
-                              appPassword +
-                              ". " +
-                              t("To continue, enter the above app password below:"),
+                            " " +
+                            t("You MUST save your app password manually before proceeding.") +
+                            " " +
+                            t("Otherwise all your saved SSH passwords will be lost.") +
+                            " " +
+                            t("Your app password is: ") +
+                            appPassword +
+                            ". " +
+                            t("To continue, enter the above app password below:"),
                             appPassword,
                           ))
                         ) {
@@ -3371,9 +3387,9 @@ export default function Sidebar({
                         }
                         const pass = await dialogs.promptPassword(
                           t("It will enable system keyring and stores the app password in it.") +
-                            " " +
-                            t("Enter current app password to continue:") +
-                            " ",
+                          " " +
+                          t("Enter current app password to continue:") +
+                          " ",
                         );
                         if (!pass) {
                           return;
@@ -3758,6 +3774,8 @@ export default function Sidebar({
                   <b>Ctrl + Alt + J / Ctrl + Alt + K</b> : {t("Scroll terminal to bottom / top")}
                   <br />
                   <b>Alt + Enter</b> : {t("Toggle fullscreen of main terminal area")}
+                  <br />
+                  <b>Alt + Shift + Enter</b> : {t("Toggle Force Mobile View")}
                   <br />
                   <b>Alt + Backquote</b> : {t("Close any modal (Dialog / Menu / Popover).")}&nbsp;
                   {t("Similar to `Escape` but works even if terminal is in fullscreen mode")}
@@ -4322,7 +4340,7 @@ function HostListItem({
   isMobile?: boolean;
   isTouch?: boolean;
   draggedItem?:
-    { type: "group"; path: string } | { type: "server"; name: string } | { type: "fav"; name: string } | null;
+  { type: "group"; path: string } | { type: "server"; name: string } | { type: "fav"; name: string } | null;
   dragOverTarget?: { id: string; effect: "before" | "inside" | "after" } | null;
   setDraggedItem?: (
     item: { type: "group"; path: string } | { type: "server"; name: string } | { type: "fav"; name: string } | null,
@@ -4357,47 +4375,47 @@ function HostListItem({
   const dragProps =
     section === "fav" && !isMobile && !isTouch && setDraggedItem && setDragOverTarget
       ? {
-          draggable: true,
-          onDragStart: (e: React.DragEvent) => {
-            setDraggedItem({ type: "fav", name: host.name });
-            e.dataTransfer.effectAllowed = "move";
-          },
-          onDragEnd: () => {
-            setDraggedItem(null);
+        draggable: true,
+        onDragStart: (e: React.DragEvent) => {
+          setDraggedItem({ type: "fav", name: host.name });
+          e.dataTransfer.effectAllowed = "move";
+        },
+        onDragEnd: () => {
+          setDraggedItem(null);
+          setDragOverTarget(null);
+        },
+        onDragOver: (e: React.DragEvent) => {
+          if (!draggedItem || draggedItem.type !== "fav" || draggedItem.name === host.name) {
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "move";
+          const rect = e.currentTarget.getBoundingClientRect();
+          const position = e.clientY > rect.top + rect.height / 2 ? "after" : "before";
+          if (!dragOverTarget || dragOverTarget.id !== id || dragOverTarget.effect !== position) {
+            setDragOverTarget({ id, effect: position });
+          }
+        },
+        onDragLeave: (e: React.DragEvent) => {
+          e.stopPropagation();
+          if (dragOverTarget?.id === id) {
             setDragOverTarget(null);
-          },
-          onDragOver: (e: React.DragEvent) => {
-            if (!draggedItem || draggedItem.type !== "fav" || draggedItem.name === host.name) {
-              return;
-            }
-            e.preventDefault();
-            e.stopPropagation();
-            e.dataTransfer.dropEffect = "move";
-            const rect = e.currentTarget.getBoundingClientRect();
-            const position = e.clientY > rect.top + rect.height / 2 ? "after" : "before";
-            if (!dragOverTarget || dragOverTarget.id !== id || dragOverTarget.effect !== position) {
-              setDragOverTarget({ id, effect: position });
-            }
-          },
-          onDragLeave: (e: React.DragEvent) => {
-            e.stopPropagation();
-            if (dragOverTarget?.id === id) {
-              setDragOverTarget(null);
-            }
-          },
-          onDrop: async (e: React.DragEvent) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (!draggedItem || draggedItem.type !== "fav" || draggedItem.name === host.name) {
-              return;
-            }
-            const rect = e.currentTarget.getBoundingClientRect();
-            const position = e.clientY > rect.top + rect.height / 2 ? "after" : "before";
-            setDragOverTarget(null);
-            setDraggedItem(null);
-            await reorderFavourites(draggedItem.name, host.name, position);
-          },
-        }
+          }
+        },
+        onDrop: async (e: React.DragEvent) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!draggedItem || draggedItem.type !== "fav" || draggedItem.name === host.name) {
+            return;
+          }
+          const rect = e.currentTarget.getBoundingClientRect();
+          const position = e.clientY > rect.top + rect.height / 2 ? "after" : "before";
+          setDragOverTarget(null);
+          setDraggedItem(null);
+          await reorderFavourites(draggedItem.name, host.name, position);
+        },
+      }
       : {};
 
   return (
@@ -4540,7 +4558,7 @@ function TreeGroupItem({
     item: { type: "group"; path: string } | { type: "server"; name: string } | { type: "fav"; name: string } | null,
   ) => void;
   draggedItem:
-    { type: "group"; path: string } | { type: "server"; name: string } | { type: "fav"; name: string } | null;
+  { type: "group"; path: string } | { type: "server"; name: string } | { type: "fav"; name: string } | null;
   dragOverTarget: { id: string; effect: "before" | "inside" | "after" } | null;
   setDragOverTarget: (item: { id: string; effect: "before" | "inside" | "after" } | null) => void;
   setGroupContextMenu: (item: { element: Element; path: string; type: "group" } | null) => void;
@@ -4667,7 +4685,7 @@ function TreeServerItem({
   isTouch: boolean;
   filterStr: string;
   draggedItem:
-    { type: "group"; path: string } | { type: "server"; name: string } | { type: "fav"; name: string } | null;
+  { type: "group"; path: string } | { type: "server"; name: string } | { type: "fav"; name: string } | null;
   dragOverTarget: { id: string; effect: "before" | "inside" | "after" } | null;
   setDraggedItem: (
     item: { type: "group"; path: string } | { type: "server"; name: string } | { type: "fav"; name: string } | null,
